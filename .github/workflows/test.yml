@@ -182,6 +182,8 @@ jobs:
         env:
           ROM_ROOT: ${{ steps.roms.outputs.root }}
           SIMULATOR_PREFIX: ${{ inputs.simulator || 'iPhone' }}
+          MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
+          MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
           MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
           MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
