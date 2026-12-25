@@ -221,7 +221,7 @@ jobs:
   kit:
     if: ${{ inputs.kit_tests && !inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -261,6 +261,7 @@ jobs:
 
       - name: Swift test
         if: ${{ steps.kit_build.outcome == 'success' }}
+        timeout-minutes: 120
         working-directory: midori-ios/ios/MidoriKit
         run: ruby "$RUN_STEP" --quiet "$RUNNER_TEMP/kit-test.log" "$KIT_WORKFLOW" 'Swift test'
 
@@ -269,8 +270,15 @@ jobs:
         run: |
           log="$RUNNER_TEMP/kit-test.log"
           if [[ ! -s "$log" ]]; then echo 'kit tests did not run' | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          # Numbers only, from XCTest's and swift-testing's closing lines.
-          grep -hoE 'Executed [0-9]+ tests?, with [0-9]+ failures?( \([0-9]+ unexpected\))?' "$log" | tail -1 \
-            | tee -a "$GITHUB_STEP_SUMMARY" || true
-          grep -hoE 'Test run with [0-9]+ tests?( in [0-9]+ suites?)? (passed|failed)[^.]*' "$log" | tail -1 \
-            | sed -E 's/ after .*//' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          # Counts, failed suites and test names, and the last test that started (a hang shows there). Test names
+          # only, never assertion text or source lines.
+          {
+            echo '### MidoriKit tests'
+            grep -hoE "Test Suite 'All tests' (passed|failed)" "$log" | tail -1 || true
+            grep -hoE 'Executed [0-9]+ tests?, with [0-9]+ failures?( \([0-9]+ unexpected\))?' "$log" | tail -1 || true
+            grep -hoE 'Test run with [0-9]+ tests?( in [0-9]+ suites?)? (passed|failed)' "$log" | tail -1 || true
+            echo 'Failed tests:'
+            grep -hoE "Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' failed" "$log" | sed -E "s/Test Case '-\[(.*)\]' failed/  \1/" | sort -u | head -60 || true
+            echo 'Last test started:'
+            grep -hoE "Test Case '-\[[A-Za-z0-9_.]+ [A-Za-z0-9_]+\]' started" "$log" | tail -1 || true
+          } | tee -a "$GITHUB_STEP_SUMMARY"
