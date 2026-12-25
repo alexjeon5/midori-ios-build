@@ -11,8 +11,9 @@ control = github.com (to show the runner's network works at all).
 """
 import base64
 import os
+import re
 import socket
-import ssl
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -37,8 +38,39 @@ def dns(alias, host):
         v6 = len({r[4][0] for r in result if r[0] == socket.AF_INET6})
         print(f"{alias:10} dns   ok   {took:5.2f}s  ipv4={v4} ipv6={v6}")
     else:
-        print(f"{alias:10} dns   FAIL {took:5.2f}s  {result}")
+        print(f"{alias:10} dns   FAIL {took:5.2f}s  {result}  labels={len(host.split('.'))}")
+        public_dns(alias, host)
     return ok
+
+
+def public_dns(alias, host):
+    """When the system resolver fails, ask public resolvers: the answer's status and record count only."""
+    for resolver in ("8.8.8.8", "1.1.1.1"):
+        for kind in ("A", "AAAA", "NS"):
+            try:
+                out = subprocess.run(["dig", "+time=5", "+tries=1", f"@{resolver}", host, kind],
+                                     capture_output=True, text=True, timeout=15).stdout
+            except Exception as error:
+                print(f"{alias:10} dig   {resolver} {kind:4} {type(error).__name__}")
+                continue
+            status = re.search(r"status: ([A-Z]+)", out)
+            answers = re.search(r"ANSWER: (\d+)", out)
+            print(f"{alias:10} dig   {resolver} {kind:4} {status.group(1) if status else 'no answer'}"
+                  f" answers={answers.group(1) if answers else '?'}")
+    # Each parent domain (named only by how many labels it has), to see where the name stops existing.
+    labels = host.split(".")
+    for count in range(len(labels) - 1, 1, -1):
+        parent = ".".join(labels[-count:])
+        try:
+            out = subprocess.run(["dig", "+time=5", "+tries=1", "@8.8.8.8", parent, "NS"],
+                                 capture_output=True, text=True, timeout=15).stdout
+        except Exception as error:
+            print(f"{alias:10} dig   parent({count} labels) NS {type(error).__name__}")
+            continue
+        status = re.search(r"status: ([A-Z]+)", out)
+        answers = re.search(r"ANSWER: (\d+)", out)
+        print(f"{alias:10} dig   parent({count} labels) NS {status.group(1) if status else 'no answer'}"
+              f" answers={answers.group(1) if answers else '?'}")
 
 
 def tcp(alias, host, port):
