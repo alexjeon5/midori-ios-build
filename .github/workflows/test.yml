@@ -85,6 +85,23 @@ jobs:
       SIMCTL_CHILD_MIDORI_NO_SERVER_REPORTS: '1'
       SIMCTL_CHILD_MIDORI_NO_UPDATE_CHECK: '1'
     steps:
+      # Says only whether each secret is set, never its value.
+      - name: Secrets present
+        working-directory: .
+        env:
+          MIDORI_IOS_DEPLOY_KEY: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
+          MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
+          MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
+          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
+          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
+          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
+          MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
+          MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
+        run: |
+          for name in MIDORI_IOS_DEPLOY_KEY MIDORI_ACCOUNT_USER MIDORI_ACCOUNT_PASSWORD MIDORI_SERVER_URL MIDORI_SERVER_USER MIDORI_SERVER_PASSWORD MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
+            if [[ -n "${!name:-}" ]]; then echo "$name: set"; else echo "$name: empty"; fi
+          done
+
       - name: Check out this repository's helpers
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
