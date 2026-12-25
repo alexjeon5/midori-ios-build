@@ -1,0 +1,190 @@
+name: Simulator test
+
+# Runs midori-ios's simulator checks (its ios-app.yml) on a free macOS runner, for any branch.
+# The steps' scripts are read from the midori-ios checkout, so they stay in sync with that repository.
+# Results are summed up in the run's log and summary only: screenshots, logs and the app stay on the runner and
+# are never uploaded or cached, because this repository is public.
+# No play or score record reaches a real server: the app never sends one from a simulator, and every launch also
+# gets MIDORI_NO_SERVER_REPORTS=1 below.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: midori-ios branch or commit to test (e.g. claude/project-thread-rl9quf)
+        type: string
+        default: main
+      allow_missing_secrets:
+        description: Allow a build-only run when ROM/server secrets are absent
+        type: boolean
+        default: false
+      simulator:
+        description: Simulator name prefix (e.g. "iPhone", "iPad Pro 13" for the iPad split layout)
+        type: string
+        default: iPhone
+      account_check:
+        description: Only check that the midori account secrets sign in (no build)
+        type: boolean
+        default: false
+      stage_check:
+        description: Karaoke screen checks (presets, editor, stage) with the midori account instead of the usual checks
+        type: boolean
+        default: false
+      stage_devices:
+        description: Simulators for the karaoke screen checks, comma separated; the first one gets the full set
+        type: string
+        default: iPhone 17 Pro,iPad Pro 13-inch,iPad mini
+
+permissions: {}
+
+concurrency:
+  group: test-${{ inputs.ref }}
+  cancel-in-progress: true
+
+env:
+  WORKFLOW: .github/workflows/ios-app.yml
+  ENGINE_ACTION: .github/actions/ios-engine/action.yml
+  RUN_STEP: ${{ github.workspace }}/ci/run-step.rb
+
+jobs:
+  account:
+    if: ${{ inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: alexjeon5/midori-ios
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
+          persist-credentials: false
+          sparse-checkout: .github
+          path: midori-ios
+      - name: Sign in to midori-server
+        working-directory: midori-ios
+        env:
+          MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
+          MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Sign in to midori-server'
+
+  app:
+    if: ${{ !inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    runs-on: macos-26
+    timeout-minutes: ${{ inputs.stage_check && 240 || 120 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: midori-ios
+    env:
+      # simctl hands SIMCTL_CHILD_* to every app launch (the scripts unset only their own switches).
+      SIMCTL_CHILD_MIDORI_NO_SERVER_REPORTS: '1'
+      SIMCTL_CHILD_MIDORI_NO_UPDATE_CHECK: '1'
+    steps:
+      - name: Check out this repository's helpers
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+
+      - name: Check out midori-ios
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: alexjeon5/midori-ios
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: midori-ios
+
+      - name: Public submodules
+        run: |
+          git submodule update --init --quiet
+          echo "Testing $(git rev-parse --short=7 HEAD)"
+
+      - name: Toolchain
+        run: ruby "$RUN_STEP" "$WORKFLOW" Toolchain
+
+      - name: Gearmulator
+        id: emu88
+        continue-on-error: true
+        env:
+          EMU88_DIR: ${{ github.workspace }}/gearmulator
+        run: |
+          set -euo pipefail
+          EMU88_REF=$(git ls-remote https://github.com/dsp56300/gearmulator.git refs/heads/main | cut -f1)
+          [[ "$EMU88_REF" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Could not read the Gearmulator revision.'; exit 1; }
+          export EMU88_REF
+          ruby "$RUN_STEP" --quiet build/emu88.log "$ENGINE_ACTION" 'Check out Gearmulator (the submodules the emulator needs)'
+          echo "Gearmulator $EMU88_REF"
+
+      # No score key here: test builds stay report-only.
+      - name: Engine for iphonesimulator
+        id: engine
+        if: ${{ steps.emu88.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          SDK: iphonesimulator
+          BUILD_DIR: build/ios-sim
+          REQUIRE_SCORE_KEY: 'OFF'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          mkdir -p build
+          ruby "$RUN_STEP" --quiet build/engine.log "$ENGINE_ACTION" 'Build engine'
+
+      - name: Build app
+        id: build
+        if: ${{ steps.engine.outcome == 'success' }}
+        continue-on-error: true
+        run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app'
+
+      - name: Fetch S-MU2000 ROMs
+        id: roms
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
+          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
+          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Fetch S-MU2000 ROMs'
+
+      - name: Simulator sound, song and screenshots
+        id: simulator
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.roms.outputs.root != '' && !inputs.stage_check }}
+        timeout-minutes: 35
+        continue-on-error: true
+        env:
+          ROM_ROOT: ${{ steps.roms.outputs.root }}
+          SIMULATOR_PREFIX: ${{ inputs.simulator || 'iPhone' }}
+          MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
+          MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
+          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
+          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
+          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Simulator sound, song and screenshots'
+
+      - name: Karaoke screen checks
+        id: stage
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && inputs.stage_check }}
+        timeout-minutes: 200
+        continue-on-error: true
+        env:
+          MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
+          MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
+          STAGE_DEVICES: ${{ inputs.stage_devices }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Karaoke screen checks'
+
+      - name: Check results
+        if: ${{ always() }}
+        env:
+          BUILD_RESULT: ${{ steps.build.outcome }}
+          ROM_RESULT: ${{ steps.roms.outcome }}
+          SIM_RESULT: ${{ steps.simulator.outcome }}
+          STAGE_CHECK: ${{ inputs.stage_check }}
+          STAGE_RESULT: ${{ steps.stage.outcome }}
+          MISSING_SECRETS: ${{ steps.roms.outputs.missing }}
+          ALLOW_MISSING_SECRETS: ${{ inputs.allow_missing_secrets == true }}
+        run: |
+          [[ -d build ]] || mkdir -p build
+          ruby "$RUN_STEP" "$WORKFLOW" 'Check results'

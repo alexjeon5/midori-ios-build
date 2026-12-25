@@ -1,0 +1,143 @@
+name: IPA
+
+# Builds the midori-ios IPA on a free macOS runner and publishes it straight to that private repository's
+# Releases (the `latest` pre-release, or a v* tag's release), exactly as its own ios-ipa.yml does.
+# The source is checked out at run time and never stored here. Nothing is uploaded as an artifact or cached:
+# this repository is public, so its artifacts and caches could be downloaded by anyone.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: midori-ios branch or commit to build (ignored when release_tag is set)
+        type: string
+        default: main
+      release_tag:
+        description: Publish as this v* tag's full release instead of `latest` (the tag must exist in midori-ios)
+        type: string
+        default: ''
+      configuration:
+        description: Xcode build configuration
+        type: choice
+        options: [Release, Debug]
+        default: Release
+      embed_server:
+        description: Bake the server from repository secrets into the app so it signs in on first launch
+        type: boolean
+        default: true
+      publish_release:
+        description: Publish the IPA to midori-ios Releases
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ipa-${{ inputs.release_tag || 'latest' }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    if: ${{ github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    runs-on: macos-26
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: midori-ios
+    env:
+      CONFIGURATION: ${{ inputs.configuration }}
+      WORKFLOW: .github/workflows/ios-ipa.yml
+      ENGINE_ACTION: .github/actions/ios-engine/action.yml
+      RUN_STEP: ${{ github.workspace }}/ci/run-step.rb
+    steps:
+      - name: Check inputs
+        working-directory: .
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RELEASE_TAG" && ! "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::release_tag must look like v1.1"
+            exit 1
+          fi
+
+      - name: Check out this repository's helpers
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+
+      - name: Check out midori-ios
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: alexjeon5/midori-ios
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || inputs.ref }}
+          ssh-key: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: midori-ios
+
+      - name: Public submodules
+        run: git submodule update --init --quiet # simde, sljit, highway, wamr, S-MU2000 over anonymous https
+
+      - name: Toolchain
+        run: ruby "$RUN_STEP" "$WORKFLOW" Toolchain
+
+      - name: Gearmulator
+        env:
+          EMU88_DIR: ${{ github.workspace }}/gearmulator
+        run: |
+          set -euo pipefail
+          EMU88_REF=$(git ls-remote https://github.com/dsp56300/gearmulator.git refs/heads/main | cut -f1)
+          [[ "$EMU88_REF" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Could not read the Gearmulator revision.'; exit 1; }
+          export EMU88_REF
+          ruby "$RUN_STEP" --quiet build/emu88.log "$ENGINE_ACTION" 'Check out Gearmulator (the submodules the emulator needs)'
+          echo "Gearmulator $EMU88_REF"
+
+      # The score key is compiled into the engine only; the engine is not cached, so it never leaves the runner
+      # except inside the IPA that goes to the private repository.
+      - name: Engine for iphoneos
+        env:
+          SDK: iphoneos
+          BUILD_DIR: build/ios-device
+          REQUIRE_SCORE_KEY: 'ON'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          MIDORI_SCORE_KEY: ${{ secrets.MIDORI_SCORE_KEY }}
+        run: |
+          mkdir -p build
+          ruby "$RUN_STEP" --quiet build/engine.log "$ENGINE_ACTION" 'Build engine'
+          ls build/ios-device/libmidori_probe.a build/ios-device/libmidori_emu88.a >/dev/null
+
+      - name: Embed default server
+        id: server
+        if: ${{ inputs.embed_server }}
+        env:
+          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
+          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
+          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
+          MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
+          MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Embed default server'
+
+      - name: Build app for iphoneos without signing
+        run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app for iphoneos without signing'
+
+      - name: Package IPA
+        env:
+          SERVER_EMBEDDED: ${{ steps.server.outputs.embedded }}
+          MIDORI_UPDATE_BASE_URL: ${{ secrets.MIDORI_UPDATE_BASE_URL }}
+        run: ruby "$RUN_STEP" "$WORKFLOW" 'Package IPA'
+
+      # midori-ios's own script, pointed at that repository and commit instead of this one.
+      - name: Publish to midori-ios Releases
+        if: ${{ success() && inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.MIDORI_IOS_RELEASE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo '::error::secret MIDORI_IOS_RELEASE_TOKEN is not set'; exit 1; }
+          sha=$(git rev-parse HEAD)
+          if [[ -n "$RELEASE_TAG" ]]; then type=tag name=$RELEASE_TAG; else type=branch name=build; fi
+          env GH_REPO=alexjeon5/midori-ios GITHUB_SHA="$sha" GITHUB_REF_TYPE="$type" GITHUB_REF_NAME="$name" \
+            bash ios/tools/publish-release.sh build/Midori-unsigned.ipa
+
