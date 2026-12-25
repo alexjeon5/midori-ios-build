@@ -4,6 +4,7 @@ name: Simulator test
 # The steps' scripts are read from the midori-ios checkout, so they stay in sync with that repository.
 # Results are summed up in the run's log and summary only: screenshots, logs and the app stay on the runner and
 # are never uploaded or cached, because this repository is public.
+# ROMs come from midori-server with the test account; the legacy server is only a fallback (ci/fetch-roms.py).
 # No play or score record reaches a real server: the app never sends one from a simulator, and every launch also
 # gets MIDORI_NO_SERVER_REPORTS=1 below.
 on:
@@ -139,15 +140,21 @@ jobs:
         continue-on-error: true
         run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app'
 
+      # midori-server (the account secrets) first, the legacy server only as a fallback when its secrets are set.
       - name: Fetch S-MU2000 ROMs
         id: roms
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         env:
+          MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
+          MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
           MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
           MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
           MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
-        run: ruby "$RUN_STEP" "$WORKFLOW" 'Fetch S-MU2000 ROMs'
+        run: |
+          mkdir -p build
+          python3 -I "$GITHUB_WORKSPACE/ci/fetch-roms.py" --repo . --dest "$RUNNER_TEMP/roms" --module mu2000 \
+            2> build/roms.log
 
       - name: Simulator sound, song and screenshots
         id: simulator
