@@ -15,6 +15,10 @@ on:
         description: Publish as this v* tag's full release instead of `latest` (the tag must exist in midori-ios)
         type: string
         default: ''
+      sing_test:
+        description: Publish to the `sing-test` pre-release instead of `latest` (build ref=sing)
+        type: boolean
+        default: false
       configuration:
         description: Xcode build configuration
         type: choice
@@ -32,7 +36,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ipa-${{ inputs.release_tag || 'latest' }}
+  group: ipa-${{ inputs.release_tag || (inputs.sing_test && 'sing-test') || 'latest' }}
   cancel-in-progress: true
 
 jobs:
@@ -54,10 +58,20 @@ jobs:
         working-directory: .
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          SING_TEST: ${{ inputs.sing_test }}
+          REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
           if [[ -n "$RELEASE_TAG" && ! "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z.-]*$ ]]; then
             echo "::error::release_tag must look like v1.1"
+            exit 1
+          fi
+          if [[ "$SING_TEST" == true && -n "$RELEASE_TAG" ]]; then
+            echo "::error::Choose either sing_test or release_tag, not both."
+            exit 1
+          fi
+          if [[ "$SING_TEST" == true && "$REF" == main ]]; then
+            echo "::error::sing_test builds the sing branch: run with ref=sing (or another sing commit)."
             exit 1
           fi
 
@@ -147,7 +161,7 @@ jobs:
 
       # midori-ios's own script, pointed at that repository and commit instead of this one.
       - name: Publish to midori-ios Releases
-        if: ${{ success() && inputs.publish_release }}
+        if: ${{ success() && inputs.publish_release && !inputs.sing_test }}
         env:
           GH_TOKEN: ${{ secrets.MIDORI_IOS_RELEASE_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
@@ -159,3 +173,30 @@ jobs:
           env GH_REPO=alexjeon5/midori-ios GITHUB_SHA="$sha" GITHUB_REF_TYPE="$type" GITHUB_REF_NAME="$name" \
             bash ios/tools/publish-release.sh build/Midori-unsigned.ipa
 
+      # The Sing test build: the `sing-test` pre-release keeps its notes, its tag moves to this commit and its IPA
+      # (Midori-iOS-sing-test-<commit>.ipa) replaces the previous one. The new file goes up before the old one goes.
+      - name: Publish to midori-ios sing-test
+        if: ${{ success() && inputs.publish_release && inputs.sing_test }}
+        env:
+          GH_TOKEN: ${{ secrets.MIDORI_IOS_RELEASE_TOKEN }}
+          GH_REPO: alexjeon5/midori-ios
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo '::error::secret MIDORI_IOS_RELEASE_TOKEN is not set'; exit 1; }
+          sha=$(git rev-parse HEAD)
+          short=${sha:0:7}
+          asset="Midori-iOS-sing-test-$short.ipa"
+          cp build/Midori-unsigned.ipa "build/$asset"
+          title="Sing 모드 테스트 ($short)"
+          if gh release view sing-test >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/sing-test" -f sha="$sha" -F force=true >/dev/null
+            gh release upload sing-test "build/$asset" --clobber
+            gh release view sing-test --json assets --jq '.assets[].name' | while IFS= read -r old; do
+              if [[ "$old" == *.ipa && "$old" != "$asset" ]]; then gh release delete-asset sing-test "$old" --yes; fi
+            done
+            gh release edit sing-test --title "$title" --prerelease
+          else
+            gh release create sing-test "build/$asset" --prerelease --target "$sha" --title "$title" \
+              --notes "Sing 모드 테스트 빌드 ($short)."
+          fi
+          echo "Release: sing-test ($asset)"
