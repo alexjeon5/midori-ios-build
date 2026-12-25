@@ -37,9 +37,10 @@ on:
 
 permissions: {}
 
+# A second run for the same branch waits instead of cancelling the one in progress (several sessions may start one).
 concurrency:
   group: test-${{ inputs.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   WORKFLOW: .github/workflows/ios-app.yml
