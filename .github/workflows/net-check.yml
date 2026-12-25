@@ -17,15 +17,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
-      MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-      MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-      MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
       MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
       MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
     steps:
       - name: Secrets present
         run: |
-          for name in MIDORI_SERVER_URL MIDORI_SERVER_USER MIDORI_SERVER_PASSWORD MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
+          for name in MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
             if [[ -n "${!name:-}" ]]; then echo "$name: set"; else echo "$name: empty"; fi
           done
         shell: bash

@@ -4,7 +4,7 @@ name: Simulator test
 # The steps' scripts are read from the midori-ios checkout, so they stay in sync with that repository.
 # Results are summed up in the run's log and summary only: screenshots, logs and the app stay on the runner and
 # are never uploaded or cached, because this repository is public.
-# ROMs come from midori-server with the test account; the legacy server is only a fallback (ci/fetch-roms.py).
+# ROMs come from midori-server with the test account (ci/fetch-roms.py); the old server was removed on 2026-12-25.
 # No play or score record reaches a real server: the app never sends one from a simulator, and every launch also
 # gets MIDORI_NO_SERVER_REPORTS=1 below.
 on:
@@ -34,6 +34,10 @@ on:
         description: Simulators for the karaoke screen checks, comma separated; the first one gets the full set
         type: string
         default: iPhone 17 Pro,iPad Pro 13-inch,iPad mini
+      kit_tests:
+        description: Also build and run the MidoriKit unit tests (swift build --build-tests, swift test) in a second job
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -92,13 +96,10 @@ jobs:
           MIDORI_IOS_DEPLOY_KEY: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
           MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
           MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
-          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
           MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
         run: |
-          for name in MIDORI_IOS_DEPLOY_KEY MIDORI_ACCOUNT_USER MIDORI_ACCOUNT_PASSWORD MIDORI_SERVER_URL MIDORI_SERVER_USER MIDORI_SERVER_PASSWORD MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
+          for name in MIDORI_IOS_DEPLOY_KEY MIDORI_ACCOUNT_USER MIDORI_ACCOUNT_PASSWORD MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
             if [[ -n "${!name:-}" ]]; then echo "$name: set"; else echo "$name: empty"; fi
           done
 
@@ -158,7 +159,7 @@ jobs:
         continue-on-error: true
         run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app'
 
-      # midori-server (the account secrets) first, the legacy server only as a fallback when its secrets are set.
+      # midori-server with the account secrets.
       - name: Fetch S-MU2000 ROMs
         id: roms
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -166,9 +167,6 @@ jobs:
         env:
           MIDORI_ACCOUNT_USER: ${{ secrets.MIDORI_ACCOUNT_USER }}
           MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
-          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
         run: |
           mkdir -p build
           python3 -I "$GITHUB_WORKSPACE/ci/fetch-roms.py" --repo . --dest "$RUNNER_TEMP/roms" --module mu2000 \
@@ -186,9 +184,11 @@ jobs:
           MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
           MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
-          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
+          # Always empty: the old server is gone, but scripts of midori-ios refs from before its removal still read
+          # these names under `set -u`. Drop these three lines once no branch in use has that script.
+          MIDORI_SERVER_URL: ''
+          MIDORI_SERVER_USER: ''
+          MIDORI_SERVER_PASSWORD: ''
         run: ruby "$RUN_STEP" "$WORKFLOW" 'Simulator sound, song and screenshots'
 
       - name: Karaoke screen checks
@@ -215,3 +215,62 @@ jobs:
         run: |
           [[ -d build ]] || mkdir -p build
           ruby "$RUN_STEP" "$WORKFLOW" 'Check results'
+
+  # MidoriKit's unit tests, as midori-ios's ios-integration.yml runs them. Only counts and error locations are
+  # printed (run-step.rb --quiet); the logs stay on the runner.
+  kit:
+    if: ${{ inputs.kit_tests && !inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      KIT_WORKFLOW: ${{ github.workspace }}/midori-ios/.github/workflows/ios-integration.yml
+    steps:
+      - name: Check out this repository's helpers
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: ci
+
+      - name: Check out midori-ios
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: alexjeon5/midori-ios
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.MIDORI_IOS_DEPLOY_KEY }}
+          persist-credentials: false
+          path: midori-ios
+
+      - name: Public submodules
+        working-directory: midori-ios
+        run: |
+          git submodule update --init --quiet
+          echo "Testing $(git rev-parse --short=7 HEAD)"
+
+      - name: Swift build
+        id: kit_build
+        working-directory: midori-ios/ios/MidoriKit
+        run: ruby "$RUN_STEP" --quiet "$RUNNER_TEMP/kit-build.log" "$KIT_WORKFLOW" 'Swift build'
+
+      - name: Korean locale
+        if: ${{ steps.kit_build.outcome == 'success' }}
+        working-directory: midori-ios
+        run: ruby "$RUN_STEP" "$KIT_WORKFLOW" 'Korean locale'
+
+      - name: Swift test
+        if: ${{ steps.kit_build.outcome == 'success' }}
+        working-directory: midori-ios/ios/MidoriKit
+        run: ruby "$RUN_STEP" --quiet "$RUNNER_TEMP/kit-test.log" "$KIT_WORKFLOW" 'Swift test'
+
+      - name: Test counts
+        if: ${{ always() }}
+        run: |
+          log="$RUNNER_TEMP/kit-test.log"
+          if [[ ! -s "$log" ]]; then echo 'kit tests did not run' | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          # Numbers only, from XCTest's and swift-testing's closing lines.
+          grep -hoE 'Executed [0-9]+ tests?, with [0-9]+ failures?( \([0-9]+ unexpected\))?' "$log" | tail -1 \
+            | tee -a "$GITHUB_STEP_SUMMARY" || true
+          grep -hoE 'Test run with [0-9]+ tests?( in [0-9]+ suites?)? (passed|failed)[^.]*' "$log" | tail -1 \
+            | sed -E 's/ after .*//' | tee -a "$GITHUB_STEP_SUMMARY" || true

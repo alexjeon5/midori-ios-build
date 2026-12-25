@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Fetch the ROMs the simulator tests need.
 
-midori-server (the account in MIDORI_ACCOUNT_USER / MIDORI_ACCOUNT_PASSWORD) comes first; the legacy server
-(MIDORI_SERVER_URL / MIDORI_SERVER_USER / MIDORI_SERVER_PASSWORD) is the fallback when the account is absent or its
-download fails. The download itself is midori-ios's tools/roms/fetch_roms.py, read from the checkout; only the
+From midori-server, as the account in MIDORI_ACCOUNT_USER / MIDORI_ACCOUNT_PASSWORD (the old server and its
+MIDORI_SERVER_* fallback were removed on 2026-12-25, after its address stopped resolving). The download itself is midori-ios's tools/roms/fetch_roms.py, read from the checkout; only the
 sign-in differs (a session token instead of HTTP Basic). Prints the source and the result, never an account,
 token, address or server answer.
 
 Usage: fetch-roms.py --repo <midori-ios checkout> --dest <dir> --module <id> [--module <id>...]
-Exit: 0 ROMs installed, 3 no source configured, 2 every configured source failed.
+Exit: 0 ROMs installed, 3 account secrets absent, 2 sign-in or download failed.
 Writes root=<dest> (on success) or missing=true (no source) to $GITHUB_OUTPUT when it is set.
 """
 import argparse
@@ -104,14 +103,6 @@ def fetch_midori(repo, dest, modules, user, password):
     return result == 0
 
 
-def fetch_legacy(repo, dest, modules):
-    fetcher = load_fetcher(repo)  # a fresh copy: HTTP Basic from the environment, as in midori-ios
-    args = ["--dest", str(dest)]
-    for module in modules:
-        args += ["--module", module]
-    return fetcher.main(args) == 0
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", required=True)
@@ -121,36 +112,18 @@ def main():
 
     user = os.environ.get("MIDORI_ACCOUNT_USER", "")
     password = os.environ.get("MIDORI_ACCOUNT_PASSWORD", "")
-    legacy = all(os.environ.get(k) for k in ("MIDORI_SERVER_URL", "MIDORI_SERVER_USER", "MIDORI_SERVER_PASSWORD"))
-    tried = False
-
-    if user and password:
-        tried = True
-        print("ROMs: trying midori-server")
-        if fetch_midori(args.repo, args.dest, args.module, user, password):
-            print("ROMs: installed from midori-server")
-            output("root", args.dest)
-            output("source", "midori")
-            return 0
-        print("ROMs: midori-server failed")
-    else:
+    if not user or not password:
         print("ROMs: midori account secrets absent")
-
-    if legacy:
-        tried = True
-        print("ROMs: trying the legacy server")
-        if fetch_legacy(args.repo, args.dest, args.module):
-            print("ROMs: installed from the legacy server")
-            output("root", args.dest)
-            output("source", "legacy")
-            return 0
-        print("ROMs: the legacy server failed")
-    else:
-        print("ROMs: legacy server secrets absent")
-
-    if not tried:
         output("missing", "true")
         return 3
+
+    print("ROMs: trying midori-server")
+    if fetch_midori(args.repo, args.dest, args.module, user, password):
+        print("ROMs: installed from midori-server")
+        output("root", args.dest)
+        output("source", "midori")
+        return 0
+    print("ROMs: midori-server failed")
     return 2
 
 

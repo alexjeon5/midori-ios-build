@@ -5,11 +5,9 @@ For each server: DNS lookup, TCP connect and an HTTP(S) request. Prints only the
 time taken, the address family counts, the exception type and the HTTP status. Never an address, host name,
 account, header or answer body.
 
-Servers (from the environment): legacy = MIDORI_SERVER_URL (+ MIDORI_SERVER_USER/PASSWORD for Basic auth),
-midori = midori.dhl-server.jp, tj-http = MIDORI_TJ_HTTP_HOST, tj-tcp = MIDORI_TJ_TCP_HOST (port 7788),
+Servers: midori = midori.dhl-server.jp, tj-http = MIDORI_TJ_HTTP_HOST, tj-tcp = MIDORI_TJ_TCP_HOST (port 7788),
 control = github.com (to show the runner's network works at all).
 """
-import base64
 import os
 import re
 import socket
@@ -87,10 +85,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http(alias, label, url, auth=None):
+def http(alias, label, url):
     headers = {"User-Agent": "Midori-iOS-CI", "Accept-Encoding": "identity"}
-    if auth:
-        headers["Authorization"] = "Basic " + base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
     opener = urllib.request.build_opener(NoRedirect())
 
     def fetch():
@@ -123,23 +119,6 @@ def main():
     if dns("control", control):
         tcp("control", control, 443)
         http("control", "https", "https://github.com/")
-
-    legacy_url = (os.environ.get("MIDORI_SERVER_URL") or "").strip()
-    legacy_host = host_of(legacy_url)
-    if legacy_host:
-        parts = urllib.parse.urlsplit(legacy_url if "://" in legacy_url else "https://" + legacy_url)
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-        print("legacy     scheme", parts.scheme)
-        if dns("legacy", legacy_host):
-            tcp("legacy", legacy_host, port)
-            base = legacy_url.rstrip("/") + "/"
-            user, password = os.environ.get("MIDORI_SERVER_USER"), os.environ.get("MIDORI_SERVER_PASSWORD")
-            auth = (user, password) if user and password else None
-            http("legacy", "base", base, auth)
-            http("legacy", "roms", base + "Roms/index.json", auth)
-            http("legacy", "noauth", base + "Roms/index.json")
-    else:
-        print("legacy     not set")
 
     midori = "midori.dhl-server.jp"
     if dns("midori", midori):

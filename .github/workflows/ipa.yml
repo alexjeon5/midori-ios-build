@@ -25,7 +25,7 @@ on:
         options: [Release, Debug]
         default: Release
       embed_server:
-        description: Bake the server from repository secrets into the app so it signs in on first launch
+        description: Bake the TJ Media hosts from repository secrets into the app (DefaultServer.plist; the old karaoke server is no longer embedded)
         type: boolean
         default: true
       publish_release:
@@ -83,13 +83,10 @@ jobs:
           MIDORI_IOS_RELEASE_TOKEN: ${{ secrets.MIDORI_IOS_RELEASE_TOKEN }}
           MIDORI_SCORE_KEY: ${{ secrets.MIDORI_SCORE_KEY }}
           MIDORI_UPDATE_BASE_URL: ${{ secrets.MIDORI_UPDATE_BASE_URL }}
-          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
           MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
         run: |
-          for name in MIDORI_IOS_DEPLOY_KEY MIDORI_IOS_RELEASE_TOKEN MIDORI_SCORE_KEY MIDORI_UPDATE_BASE_URL MIDORI_SERVER_URL MIDORI_SERVER_USER MIDORI_SERVER_PASSWORD MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
+          for name in MIDORI_IOS_DEPLOY_KEY MIDORI_IOS_RELEASE_TOKEN MIDORI_SCORE_KEY MIDORI_UPDATE_BASE_URL MIDORI_TJ_HTTP_HOST MIDORI_TJ_TCP_HOST; do
             if [[ -n "${!name:-}" ]]; then echo "$name: set"; else echo "$name: empty"; fi
           done
 
@@ -139,13 +136,12 @@ jobs:
           ruby "$RUN_STEP" --quiet build/engine.log "$ENGINE_ACTION" 'Build engine'
           ls build/ios-device/libmidori_probe.a build/ios-device/libmidori_emu88.a >/dev/null
 
+      # Only the TJ hosts since the old server's removal (2026-12-25). midori-ios refs from before it still embed the
+      # old server's address when its secrets are set, so those are no longer handed in.
       - name: Embed default server
         id: server
         if: ${{ inputs.embed_server }}
         env:
-          MIDORI_SERVER_URL: ${{ secrets.MIDORI_SERVER_URL }}
-          MIDORI_SERVER_USER: ${{ secrets.MIDORI_SERVER_USER }}
-          MIDORI_SERVER_PASSWORD: ${{ secrets.MIDORI_SERVER_PASSWORD }}
           MIDORI_TJ_HTTP_HOST: ${{ secrets.MIDORI_TJ_HTTP_HOST }}
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
         run: ruby "$RUN_STEP" "$WORKFLOW" 'Embed default server'
