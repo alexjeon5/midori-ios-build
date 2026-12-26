@@ -38,6 +38,10 @@ on:
         description: Also build and run the MidoriKit unit tests (swift build --build-tests, swift test) in a second job
         type: boolean
         default: false
+      kit_only:
+        description: With kit_tests, skip the app build and simulator checks
+        type: boolean
+        default: false
       kit_log_key:
         description: Optional base64 PEM RSA public key; the kit job then prints its failure lines and stuck-test stacks encrypted to it
         type: string
@@ -81,7 +85,7 @@ jobs:
         run: ruby "$RUN_STEP" "$WORKFLOW" 'Sign in to midori-server'
 
   app:
-    if: ${{ !inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    if: ${{ !inputs.account_check && !(inputs.kit_tests && inputs.kit_only) && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
     runs-on: macos-26
     timeout-minutes: ${{ inputs.stage_check && 240 || 120 }}
     defaults:
