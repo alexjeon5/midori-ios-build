@@ -52,6 +52,50 @@ on:
         type: string
         default: ''
 
+  # ipa.yml calls this with run_tests, so one dispatch builds the IPA and runs these checks side by side.
+  workflow_call:
+    inputs:
+      ref:
+        description: midori-ios branch or commit to test (e.g. claude/project-thread-rl9quf)
+        type: string
+        default: main
+      allow_missing_secrets:
+        description: Allow a build-only run when ROM/server secrets are absent
+        type: boolean
+        default: false
+      simulator:
+        description: Simulator name prefix (e.g. "iPhone", "iPad Pro 13" for the iPad split layout)
+        type: string
+        default: iPhone
+      account_check:
+        description: Only check that the midori account secrets sign in (no build)
+        type: boolean
+        default: false
+      stage_check:
+        description: Karaoke screen checks (presets, editor, stage) with the midori account instead of the usual checks
+        type: boolean
+        default: false
+      stage_devices:
+        description: Simulators for the karaoke screen checks, comma separated; the first one gets the full set
+        type: string
+        default: iPhone 17 Pro,iPad Pro 13-inch,iPad mini
+      kit_tests:
+        description: Also build and run the MidoriKit unit tests (swift build --build-tests, swift test) in a second job
+        type: boolean
+        default: false
+      kit_only:
+        description: With kit_tests, skip the app build and simulator checks
+        type: boolean
+        default: false
+      kit_log_key:
+        description: Optional base64 PEM RSA public key; the kit job then prints its failure lines and stuck-test stacks encrypted to it
+        type: string
+        default: ''
+      sim_log_key:
+        description: Optional base64 PEM RSA public key; the app job then prints its build and simulator logs encrypted to it
+        type: string
+        default: ''
+
 permissions: {}
 
 # A second run for the same branch waits instead of cancelling the one in progress (several sessions may start one).

@@ -34,6 +34,10 @@ on:
         description: Publish the IPA to midori-ios Releases
         type: boolean
         default: true
+      run_tests:
+        description: Also run the simulator checks and MidoriKit unit tests (test.yml) on the same commit, side by side
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -229,3 +233,13 @@ jobs:
               --notes "Sing 모드 테스트 빌드 ($short)."
           fi
           echo "Release: sing-test ($asset)"
+
+  # The same commit's checks, at the same time as the build. The IPA does not wait for them: a failure here is
+  # reported on its own, and the published IPA stays until someone decides to replace it.
+  tests:
+    if: ${{ inputs.run_tests && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
+    uses: ./.github/workflows/test.yml
+    with:
+      ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || inputs.ref }}
+      kit_tests: true
+    secrets: inherit
