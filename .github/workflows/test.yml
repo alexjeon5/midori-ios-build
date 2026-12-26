@@ -3,7 +3,8 @@ name: Simulator test
 # Runs midori-ios's simulator checks (its ios-app.yml) on a free macOS runner, for any branch.
 # The steps' scripts are read from the midori-ios checkout, so they stay in sync with that repository.
 # Results are summed up in the run's log and summary only: screenshots, logs and the app stay on the runner and
-# are never uploaded or cached, because this repository is public.
+# are never uploaded or cached, because this repository is public. Only the simulator engine's archives and its
+# compiler cache are cached (compiled code, no source and no secret), so an unchanged engine is not rebuilt.
 # ROMs come from midori-server with the test account (ci/fetch-roms.py); the old server was removed on 2026-12-25.
 # No play or score record reaches a real server: the app never sends one from a simulator, and every launch also
 # gets MIDORI_NO_SERVER_REPORTS=1 below.
@@ -44,6 +45,10 @@ on:
         default: false
       kit_log_key:
         description: Optional base64 PEM RSA public key; the kit job then prints its failure lines and stuck-test stacks encrypted to it
+        type: string
+        default: ''
+      sim_log_key:
+        description: Optional base64 PEM RSA public key; the app job then prints its build and simulator logs encrypted to it
         type: string
         default: ''
 
@@ -134,16 +139,68 @@ jobs:
       - name: Toolchain
         run: ruby "$RUN_STEP" "$WORKFLOW" Toolchain
 
+      # Erase and boot the simulator now, in the background, so it is ready when the app is built; the simulator
+      # step then boots once and skips its erase-and-reboot cycles (MIDORI_SIM_PREPARED). After Toolchain, because
+      # Homebrew failed when it ran beside the erase.
+      - name: Prepare simulator
+        if: ${{ !inputs.stage_check }}
+        env:
+          SIMULATOR_PREFIX: ${{ inputs.simulator || 'iPhone' }}
+        run: |
+          set -euo pipefail
+          id=$(xcrun simctl list devices available --json | python3 -c '
+          import json, os, sys
+          devices = [d for group in json.load(sys.stdin)["devices"].values()
+                     for d in group if d["name"].startswith(os.environ["SIMULATOR_PREFIX"])]
+          devices.sort(key=lambda d: d["state"] != "Booted")
+          if devices: print(devices[0]["udid"])
+          ')
+          [[ -n "$id" ]] || { echo 'no simulator found'; exit 0; }
+          echo "SIM_PREPARE_ID=$id" >> "$GITHUB_ENV"
+          nohup bash -c "xcrun simctl shutdown $id 2>/dev/null; xcrun simctl erase $id && xcrun simctl boot $id && xcrun simctl bootstatus $id -b >/dev/null && echo PREPARED" \
+            > "$RUNNER_TEMP/sim-prepare.log" 2>&1 &
+
+      # The simulator engine holds no score key, so its archives and compiler cache are kept in the Actions cache.
+      # They hold compiled midori-ios code (no source, no secret); runs of this repository can restore them.
+      - name: Engine cache key
+        id: engine_key
+        run: |
+          set -euo pipefail
+          rev=$(git ls-remote https://github.com/dsp56300/gearmulator.git refs/heads/main | cut -f1)
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Could not read the Gearmulator revision.'; exit 1; }
+          echo "emu88=$rev" >> "$GITHUB_OUTPUT"
+          # git's own object ids for the engine's inputs (submodules as their commits): instant, unlike hashFiles.
+          src=$(git ls-tree HEAD upstream ios/upstream ios/CMakeLists.txt ios/audio ios/bridge ios/include \
+            ios/null_dreamsynth ios/shim ios/tools/patch-gearmulator-ios.sh ios/tools/setup-88emu.sh \
+            .github/actions/ios-engine/action.yml | shasum -a 256 | cut -c1-40)
+          echo "src=$src" >> "$GITHUB_OUTPUT"
+
+      - name: Restore engine archives
+        id: engine_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            midori-ios/build/ios-sim/libmidori_probe.a
+            midori-ios/build/ios-sim/libmidori_emu88.a
+          key: engine-iphonesimulator-arm64-${{ steps.engine_key.outputs.emu88 }}-${{ steps.engine_key.outputs.src }}
+
+      - name: Restore compiler cache
+        if: ${{ steps.engine_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-iphonesimulator-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-iphonesimulator-arm64-
+
       - name: Gearmulator
         id: emu88
+        if: ${{ steps.engine_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         env:
           EMU88_DIR: ${{ github.workspace }}/gearmulator
+          EMU88_REF: ${{ steps.engine_key.outputs.emu88 }}
         run: |
           set -euo pipefail
-          EMU88_REF=$(git ls-remote https://github.com/dsp56300/gearmulator.git refs/heads/main | cut -f1)
-          [[ "$EMU88_REF" =~ ^[0-9a-f]{40}$ ]] || { echo '::error::Could not read the Gearmulator revision.'; exit 1; }
-          export EMU88_REF
           ruby "$RUN_STEP" --quiet build/emu88.log "$ENGINE_ACTION" 'Check out Gearmulator (the submodules the emulator needs)'
           echo "Gearmulator $EMU88_REF"
 
@@ -163,7 +220,7 @@ jobs:
 
       - name: Build app
         id: build
-        if: ${{ steps.engine.outcome == 'success' }}
+        if: ${{ steps.engine.outcome == 'success' || steps.engine_cache.outputs.cache-hit == 'true' }}
         continue-on-error: true
         run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app'
 
@@ -179,6 +236,19 @@ jobs:
           mkdir -p build
           python3 -I "$GITHUB_WORKSPACE/ci/fetch-roms.py" --repo . --dest "$RUNNER_TEMP/roms" --module mu2000 \
             2> build/roms.log
+
+      - name: Simulator ready
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.roms.outputs.root != '' && !inputs.stage_check && env.SIM_PREPARE_ID != '' }}
+        run: |
+          for _ in $(seq 1 120); do
+            if grep -q PREPARED "$RUNNER_TEMP/sim-prepare.log" 2>/dev/null; then
+              echo "MIDORI_SIM_PREPARED=$SIM_PREPARE_ID" >> "$GITHUB_ENV"
+              echo 'simulator erased and booted during the build'
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'the simulator was not ready; the simulator step erases and boots it itself'
 
       - name: Simulator sound, song and screenshots
         id: simulator
@@ -209,6 +279,14 @@ jobs:
           MIDORI_ACCOUNT_PASSWORD: ${{ secrets.MIDORI_ACCOUNT_PASSWORD }}
           STAGE_DEVICES: ${{ inputs.stage_devices }}
         run: ruby "$RUN_STEP" "$WORKFLOW" 'Karaoke screen checks'
+
+      - name: Encrypted simulator logs
+        if: ${{ always() && inputs.sim_log_key != '' }}
+        env:
+          KIT_LOG_KEY: ${{ inputs.sim_log_key }}
+        run: |
+          shopt -s nullglob
+          ruby "$GITHUB_WORKSPACE/ci/encrypt-bundle.rb" build/*.log build/*.txt "$RUNNER_TEMP"/sim-prepare.log || true
 
       - name: Check results
         if: ${{ always() }}

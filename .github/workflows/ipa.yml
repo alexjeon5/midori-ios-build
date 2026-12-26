@@ -2,8 +2,10 @@ name: IPA
 
 # Builds the midori-ios IPA on a free macOS runner and publishes it straight to that private repository's
 # Releases (the `latest` pre-release, or a v* tag's release), exactly as its own ios-ipa.yml does.
-# The source is checked out at run time and never stored here. Nothing is uploaded as an artifact or cached:
-# this repository is public, so its artifacts and caches could be downloaded by anyone.
+# The source is checked out at run time and never stored here. Nothing is uploaded as an artifact. Two compiler
+# caches are kept in the Actions cache so unchanged code is not compiled again: the engine's ccache (built without the
+# score key, which is compiled afterwards outside the cache) and Xcode's compilation cache for the app. They hold
+# compiled midori-ios code, never its source, the score key, the TJ hosts or the update address.
 on:
   workflow_dispatch:
     inputs:
@@ -122,18 +124,36 @@ jobs:
           ruby "$RUN_STEP" --quiet build/emu88.log "$ENGINE_ACTION" 'Check out Gearmulator (the submodules the emulator needs)'
           echo "Gearmulator $EMU88_REF"
 
-      # The score key is compiled into the engine only; the engine is not cached, so it never leaves the runner
-      # except inside the IPA that goes to the private repository.
-      - name: Engine for iphoneos
+      # The score key is compiled into the engine only, and never through the cache: pass 1 builds everything with no
+      # key through ccache; pass 2 configures with the key and ccache switched off, so only the files that depend on it
+      # recompile and their objects stay on the runner (and inside the IPA that goes to the private repository).
+      - name: Restore engine compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-iphoneos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-iphoneos-arm64-
+
+      - name: Engine for iphoneos (without the key, cached)
+        env:
+          SDK: iphoneos
+          BUILD_DIR: build/ios-device
+          REQUIRE_SCORE_KEY: 'OFF'
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+        run: |
+          mkdir -p build
+          env -u MIDORI_SCORE_KEY ruby "$RUN_STEP" --quiet build/engine.log "$ENGINE_ACTION" 'Build engine'
+
+      - name: Engine for iphoneos (score key, not cached)
         env:
           SDK: iphoneos
           BUILD_DIR: build/ios-device
           REQUIRE_SCORE_KEY: 'ON'
           CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_DISABLE: '1'
           MIDORI_SCORE_KEY: ${{ secrets.MIDORI_SCORE_KEY }}
         run: |
-          mkdir -p build
-          ruby "$RUN_STEP" --quiet build/engine.log "$ENGINE_ACTION" 'Build engine'
+          ruby "$RUN_STEP" --quiet build/engine-key.log "$ENGINE_ACTION" 'Build engine'
           ls build/ios-device/libmidori_probe.a build/ios-device/libmidori_emu88.a >/dev/null
 
       # Only the TJ hosts since the old server's removal (2026-12-25). midori-ios refs from before it still embed the
@@ -146,8 +166,21 @@ jobs:
           MIDORI_TJ_TCP_HOST: ${{ secrets.MIDORI_TJ_TCP_HOST }}
         run: ruby "$RUN_STEP" "$WORKFLOW" 'Embed default server'
 
+      # Xcode's compilation cache: Swift and C outputs only (no resources, Info.plist or DefaultServer.plist).
+      # midori-ios refs from before MIDORI_XCODE_CAS build without it.
+      - name: Restore app compilation cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcode-cas
+          key: xcode-cas-iphoneos-${{ inputs.configuration }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: xcode-cas-iphoneos-${{ inputs.configuration }}-
+
       - name: Build app for iphoneos without signing
-        run: ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app for iphoneos without signing'
+        env:
+          MIDORI_XCODE_CAS: ${{ runner.temp }}/xcode-cas
+        run: |
+          mkdir -p "$MIDORI_XCODE_CAS"
+          ruby "$RUN_STEP" --quiet build/app.log "$WORKFLOW" 'Build app for iphoneos without signing'
 
       - name: Package IPA
         env:
