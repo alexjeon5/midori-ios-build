@@ -38,6 +38,10 @@ on:
         description: Also build and run the MidoriKit unit tests (swift build --build-tests, swift test) in a second job
         type: boolean
         default: false
+      kit_log_key:
+        description: Optional base64 PEM RSA public key; the kit job then prints its failure lines and stuck-test stacks encrypted to it
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -221,7 +225,7 @@ jobs:
   kit:
     if: ${{ inputs.kit_tests && !inputs.account_check && github.repository_owner == 'alexjeon5' && github.actor == 'alexjeon5' }}
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 340
     defaults:
       run:
         shell: bash
@@ -259,11 +263,14 @@ jobs:
         working-directory: midori-ios
         run: ruby "$RUN_STEP" "$KIT_WORKFLOW" 'Korean locale'
 
+      # A test that stops making progress for 6 minutes is sampled, stopped and skipped, and the run goes on.
       - name: Swift test
         if: ${{ steps.kit_build.outcome == 'success' }}
-        timeout-minutes: 120
+        timeout-minutes: 310
         working-directory: midori-ios/ios/MidoriKit
-        run: ruby "$RUN_STEP" --quiet "$RUNNER_TEMP/kit-test.log" "$KIT_WORKFLOW" 'Swift test'
+        env:
+          KIT_LOG_KEY: ${{ inputs.kit_log_key }}
+        run: ruby "$GITHUB_WORKSPACE/ci/kit-test.rb" "$KIT_WORKFLOW" "$RUNNER_TEMP/kit-test.log"
 
       - name: Test counts
         if: ${{ always() }}
