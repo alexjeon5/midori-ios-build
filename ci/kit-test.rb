@@ -69,7 +69,7 @@ end
 
 puts "stalled tests: #{stalled.empty? ? 'none' : stalled.join(', ')}"
 text = File.read(log, encoding: 'UTF-8', invalid: :replace, undef: :replace)
-puts text.scan(/Executed \d+ tests?, with \d+ failures? \(\d+ unexpected\)/).last
+puts text.scan(/Executed \d+ tests?, with (?:\d+ tests? skipped and )?\d+ failures? \(\d+ unexpected\)/).last
 failed = text.scan(/Test Case '-\[([A-Za-z0-9_.]+ [A-Za-z0-9_]+)\]' failed/).flatten.uniq
 puts "failed tests (#{failed.size}):"
 failed.first(80).each { |name| puts "  #{name}" }
